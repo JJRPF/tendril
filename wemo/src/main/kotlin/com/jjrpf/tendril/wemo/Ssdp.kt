@@ -58,10 +58,17 @@ object Ssdp {
      * Sends the search a few times and collects the Wemo replies for [durationMs], one per UDN.
      * On Android, hold a WifiManager.MulticastLock meanwhile.
      */
-    suspend fun discover(durationMs: Long = 3_000, sends: Int = 3, st: String = WEMO_ST): List<Response> =
+    suspend fun discover(
+        durationMs: Long = 3_000,
+        sends: Int = 3,
+        st: String = WEMO_ST,
+        /** Called on the socket before the first send; Android binds it to the Wi-Fi network here. */
+        configure: (DatagramSocket) -> Unit = {},
+    ): List<Response> =
         withContext(Dispatchers.IO) {
             val found = LinkedHashMap<String, Response>()
             DatagramSocket().use { socket ->
+                configure(socket)
                 val group = InetAddress.getByName(MULTICAST_GROUP)
                 val request = searchRequest(st).toByteArray(Charsets.US_ASCII)
                 val buf = ByteArray(2048)
