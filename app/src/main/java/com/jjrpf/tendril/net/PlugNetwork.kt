@@ -126,7 +126,7 @@ class PlugNetworks(private val context: Context) {
                         if (joined != null || !cont.isActive) return
                         val info = connectivity.getNetworkCapabilities(network)?.transportInfo as? android.net.wifi.WifiInfo
                         @Suppress("DEPRECATION")
-                        val name = info?.ssid?.removeSurrounding("\"")?.takeUnless { it == WifiManager.UNKNOWN_SSID } ?: ssid
+                        val name = info?.ssid?.removeSurrounding("\"")?.takeUnless { it == "<unknown ssid>" } ?: ssid
                         joined = JoinedPlugNetwork(network, name, connectivity, this)
                         cont.resume(joined)
                     }
