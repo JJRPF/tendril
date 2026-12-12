@@ -61,10 +61,11 @@ class PlugNetworks(private val context: Context) {
         get() = if (Build.VERSION.SDK_INT >= 33) {
             arrayOf(android.Manifest.permission.NEARBY_WIFI_DEVICES)
         } else {
-            arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
         }
 
-    fun canScan(): Boolean = scanPermissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    /** Scan results need fine location before Android 13; coarse is requested with it, as Android asks. */
+    fun canScan(): Boolean = scanPermissions.take(1).all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     val isWifiOn: Boolean get() = wifi.isWifiEnabled
 
