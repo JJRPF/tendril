@@ -14,8 +14,6 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.PatternMatcher
-import com.jjrpf.tendril.wemo.HttpTransport
-import com.jjrpf.tendril.wemo.OkHttpTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -35,9 +33,7 @@ class JoinedPlugNetwork internal constructor(
     private val connectivity: ConnectivityManager,
     private val callback: ConnectivityManager.NetworkCallback,
 ) {
-    val transport: HttpTransport = OkHttpTransport(
-        OkHttpTransport.defaultClient().newBuilder().socketFactory(network.socketFactory).build(),
-    )
+    val transport = BoundTransport(network, "the plug's network")
 
     private var released = false
 

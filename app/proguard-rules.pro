@@ -2,3 +2,6 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Keep exception class names readable in the diagnostics log.
+-keepnames class com.jjrpf.tendril.** extends java.lang.Throwable

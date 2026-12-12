@@ -16,7 +16,7 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseKey = keystoreProps.getProperty("storeFile") != null
 
-val appVersionName = "1.0.1"
+val appVersionName = "1.0.2"
 
 android {
     namespace = "com.jjrpf.tendril"
@@ -27,7 +27,7 @@ android {
         // Android 10, for WifiNetworkSpecifier.
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
+        versionCode = 3
         versionName = appVersionName
     }
 

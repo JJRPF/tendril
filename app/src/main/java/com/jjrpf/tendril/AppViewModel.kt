@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jjrpf.tendril.data.KnownDevice
 import com.jjrpf.tendril.data.KnownDevices
+import com.jjrpf.tendril.net.BoundTransport
 import com.jjrpf.tendril.net.Diag
 import com.jjrpf.tendril.net.JoinedPlugNetwork
 import com.jjrpf.tendril.net.PlugAp
@@ -133,7 +134,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun homeTransport(): HttpTransport {
         val wifi = networks.homeWifi() ?: return OkHttpTransport()
-        return OkHttpTransport(OkHttpTransport.defaultClient().newBuilder().socketFactory(wifi.socketFactory).build())
+        return BoundTransport(wifi, "the home Wi-Fi")
+    }
+
+    /** Binds the SSDP socket to Wi-Fi when Android allows it (a VPN may refuse; the default route then serves). */
+    private fun bindOrNot(wifi: android.net.Network?, socket: java.net.DatagramSocket) {
+        if (wifi == null) return
+        try {
+            wifi.bindSocket(socket)
+        } catch (e: java.io.IOException) {
+            Diag.log("Could not bind discovery to Wi-Fi (${e.message}); using the default route")
+        }
     }
 
     /** SSDP discovery, plus a direct look at each plug seen before, since multicast is unreliable. */
@@ -146,7 +157,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val transport = homeTransport()
                 val replies = try {
                     networks.withMulticast {
-                        Ssdp.discover(durationMs = 3_000, configure = { socket -> wifi?.bindSocket(socket) })
+                        Ssdp.discover(durationMs = 3_000, configure = { socket -> bindOrNot(wifi, socket) })
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -328,6 +339,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 loadNetworksNow()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: VpnBlocks) {
+                Diag.log("Stopped: the VPN blocks the plug's network")
+                plugNetwork?.release()
+                plugNetwork = null
+                _setup.update { it.copy(error = e.message) }
             } catch (e: Exception) {
                 Diag.error("Setup failed", e)
                 _setup.update { it.copy(error = "Could not talk to the plug: ${e.message}") }
@@ -344,23 +360,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun findPlug(joined: JoinedPlugNetwork): WemoDevice? {
         val deadline = System.currentTimeMillis() + 20_000
         var round = 0
+        val logged = HashSet<String>()
         while (true) {
             round++
-            val seen = HashSet<String>()
             val found = coroutineScope {
                 WemoDevice.SETUP_PORTS.map { port ->
                     async {
                         WemoDevice.probe(WemoDevice.SETUP_HOST, joined.transport, listOf(port), timeoutMs = 3_000) { p, e ->
-                            val why = Diag.describe(e)
-                            synchronized(seen) { if (seen.add(why) || p == 49152) Diag.log("Probe round $round, port $p: $why") }
+                            val why = Diag.describe(e).replace(Regex(":\\d{5}/"), ":<port>/")
+                            if (synchronized(logged) { logged.add(why) }) Diag.log("Probe round $round, port $p (and others like it): $why")
                         }
                     }
                 }.awaitAll().firstOrNull { it != null }
             }
-            if (found != null || System.currentTimeMillis() > deadline) return found
+            if (found != null) return found
+            if (System.currentTimeMillis() > deadline) {
+                if (joined.transport.bindRefused) throw VpnBlocks()
+                return null
+            }
             delay(2_000)
         }
     }
+
+    private class VpnBlocks : Exception(
+        "A VPN on this phone (such as Tailscale) does not let apps use the plug's Wi-Fi, so Tendril cannot reach the plug. " +
+            "In the VPN app, exclude Tendril (split tunneling or excluded apps), or pause the VPN while you set up the plug, then try again.",
+    )
 
     fun loadNetworks() {
         setupJob?.cancel()
@@ -451,7 +476,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val wifi = networks.homeWifi()
                 if (wifi != null) {
                     val replies = try {
-                        networks.withMulticast { Ssdp.discover(durationMs = 3_000, configure = { wifi.bindSocket(it) }) }
+                        networks.withMulticast { Ssdp.discover(durationMs = 3_000, configure = { bindOrNot(wifi, it) }) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
