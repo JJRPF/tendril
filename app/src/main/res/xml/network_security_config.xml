@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wemo devices speak plain HTTP on the local network only (UPnP has no TLS), and their
+     addresses are not known in advance, so cleartext cannot be limited to a domain list.
+     Tendril talks to nothing on the internet. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>
