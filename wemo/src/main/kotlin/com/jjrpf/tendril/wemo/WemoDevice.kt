@@ -159,6 +159,9 @@ class WemoDevice(
                 throw e
             } catch (e: IOException) {
                 throw ActionException("Could not fetch $setupUrl", e)
+            } catch (e: RuntimeException) {
+                // e.g. a SecurityException or an illegal-state error from the HTTP stack
+                throw ActionException("Could not fetch $setupUrl", e)
             }
             if (result.code != 200) throw ActionException("$setupUrl: HTTP ${result.code}")
             val uri = URI(setupUrl)
@@ -175,6 +178,8 @@ class WemoDevice(
             ports: List<Int> = PROBE_PORTS,
             matchUdn: String? = null,
             timeoutMs: Long = 3_000,
+            /** Told why each port failed, for diagnostics. */
+            onFailure: (port: Int, error: Exception) -> Unit = { _, _ -> },
         ): WemoDevice? {
             for (port in ports) {
                 val device = try {
@@ -182,6 +187,7 @@ class WemoDevice(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: WemoException) {
+                    onFailure(port, e)
                     continue
                 }
                 if (matchUdn != null && device.description.udn != matchUdn) continue

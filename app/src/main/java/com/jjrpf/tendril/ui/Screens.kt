@@ -276,6 +276,49 @@ private fun AddPlugScreen(vm: AppViewModel, setup: SetupState) {
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 4.dp),
         )
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = vm::useJoinedPlugNetwork, enabled = joining == null, modifier = Modifier.fillMaxWidth()) {
+            Text("Use the plug network I'm on")
+        }
+        Text(
+            "If you joined the plug's Wi-Fi in Android's settings.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        setup.error?.let { error ->
+            Spacer(Modifier.height(16.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Diagnostics(expandedAtStart = setup.error != null)
+    }
+}
+
+/** The step-by-step log of setup and discovery, to copy into a bug report. */
+@Composable
+fun Diagnostics(expandedAtStart: Boolean = false) {
+    val lines by com.jjrpf.tendril.net.Diag.lines.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable(expandedAtStart) { mutableStateOf(expandedAtStart) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide details" else "Show details (${lines.size})") }
+            Spacer(Modifier.weight(1f))
+            if (expanded) {
+                TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(lines.joinToString("\n"))) }) { Text("Copy") }
+            }
+        }
+        if (expanded) {
+            Card(Modifier.fillMaxWidth()) {
+                Text(
+                    lines.joinToString("\n").ifEmpty { "Nothing logged yet." },
+                    Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                )
+            }
+        }
     }
 }
 
@@ -297,6 +340,7 @@ private fun ChooseNetworkScreen(setup: SetupState, onRefresh: () -> Unit, onChoo
             Text("The plug sees no networks. Scan again in a moment.", Modifier.padding(16.dp))
         }
         LazyColumn {
+            item { Box(Modifier.padding(horizontal = 16.dp)) { Diagnostics() } }
             items(setup.networks, key = { it.ssid }) { ap ->
                 ListItem(
                     modifier = Modifier.clickable(enabled = ap.isSupported) { onChoose(ap) },
@@ -371,6 +415,7 @@ private fun ConnectingScreen(setup: SetupState, onTryAgain: () -> Unit, onCancel
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = onTryAgain, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
                 TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel setup") }
+                Diagnostics(expandedAtStart = true)
             }
             else -> Unit
         }

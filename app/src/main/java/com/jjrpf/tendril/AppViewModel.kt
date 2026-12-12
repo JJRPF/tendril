@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jjrpf.tendril.data.KnownDevice
 import com.jjrpf.tendril.data.KnownDevices
+import com.jjrpf.tendril.net.Diag
 import com.jjrpf.tendril.net.JoinedPlugNetwork
 import com.jjrpf.tendril.net.PlugAp
 import com.jjrpf.tendril.net.PlugNetworks
@@ -78,6 +79,8 @@ data class SetupState(
     val outcome: SetupOutcome? = null,
     val finding: Boolean = false,
     val found: Boolean = false,
+    /** Why the last step on the Add a plug screen failed; stays until the next try. */
+    val error: String? = null,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -257,6 +260,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startSetup() {
         leaveSetup()
+        Diag.log("Add a plug: Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), ${android.os.Build.MODEL}")
         _setup.value = SetupState()
         open(Screen.AddPlug)
         scanPlugs()
@@ -281,26 +285,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Joins [ssid] (or any plug network, with null), finds the plug there and lists the networks it sees. */
-    fun joinPlug(ssid: String?) {
+    fun joinPlug(ssid: String?) = startOnPlugNetwork(ssid ?: "") { networks.join(ssid) }
+
+    /** Uses the plug network the phone is already on (joined in Android's settings). */
+    fun useJoinedPlugNetwork() {
+        val network = networks.plugNetworksJoined().firstOrNull()
+        if (network == null) {
+            Diag.log("No Wi-Fi network with a 10.22.22.x address: the phone is not on a plug's network")
+            _setup.update { it.copy(error = "The phone is not on a plug's network right now (no 10.22.22.x address).") }
+            return
+        }
+        startOnPlugNetwork(networks.currentWifiSsid() ?: "") { networks.adopt(network) }
+    }
+
+    private fun startOnPlugNetwork(label: String, join: suspend () -> JoinedPlugNetwork?) {
         setupJob?.cancel()
         setupJob = viewModelScope.launch {
             plugNetwork?.release()
             plugNetwork = null
-            _setup.update { it.copy(joining = ssid ?: "", networks = emptyList(), outcome = null, log = emptyList()) }
+            _setup.update { it.copy(joining = label, networks = emptyList(), outcome = null, log = emptyList(), error = null) }
             try {
-                val joined = networks.join(ssid)
+                val joined = join()
                 if (joined == null) {
-                    _message.value = "Could not join the plug's network. Is the plug in setup mode (blinking)?"
+                    _setup.update { it.copy(error = "Could not join the plug's network. Is the plug in setup mode (blinking)?") }
                     return@launch
                 }
                 plugNetwork = joined
-                val device = WemoDevice.probe(WemoDevice.SETUP_HOST, joined.transport, WemoDevice.SETUP_PORTS, timeoutMs = 4_000)
+                Diag.log("On ${joined.ssid ?: "the plug's network"}: ${networks.describe(joined.network)}")
+                val device = findPlug(joined)
                 if (device == null) {
                     joined.release()
                     plugNetwork = null
-                    _message.value = "Joined ${joined.ssid ?: "the network"}, but found no Wemo plug at ${WemoDevice.SETUP_HOST}."
+                    _setup.update {
+                        it.copy(error = "Joined ${joined.ssid ?: "the network"}, but no Wemo plug answered at ${WemoDevice.SETUP_HOST}. The details below say why.")
+                    }
                     return@launch
                 }
+                Diag.log("Found ${device.description.friendlyName} (${device.description.modelName}, firmware ${device.description.firmwareVersion}) at ${device.baseUrl}; config ${device.description.config.filterKeys { it in setOf("rtos", "iot", "new_algo", "binaryOption") }}")
                 plugDevice = device
                 _setup.update { it.copy(plugName = joined.ssid ?: device.description.friendlyName, plugUdn = device.description.udn) }
                 open(Screen.ChooseNetwork)
@@ -308,10 +329,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _message.value = "Could not talk to the plug: ${e.message}"
+                Diag.error("Setup failed", e)
+                _setup.update { it.copy(error = "Could not talk to the plug: ${e.message}") }
             } finally {
                 _setup.update { it.copy(joining = null) }
             }
+        }
+    }
+
+    /**
+     * Looks for the plug at 10.22.22.1 on every setup port at once, for about 20 seconds: right
+     * after joining, the plug's web server can take a moment to answer.
+     */
+    private suspend fun findPlug(joined: JoinedPlugNetwork): WemoDevice? {
+        val deadline = System.currentTimeMillis() + 20_000
+        var round = 0
+        while (true) {
+            round++
+            val seen = HashSet<String>()
+            val found = coroutineScope {
+                WemoDevice.SETUP_PORTS.map { port ->
+                    async {
+                        WemoDevice.probe(WemoDevice.SETUP_HOST, joined.transport, listOf(port), timeoutMs = 3_000) { p, e ->
+                            val why = Diag.describe(e)
+                            synchronized(seen) { if (seen.add(why) || p == 49152) Diag.log("Probe round $round, port $p: $why") }
+                        }
+                    }
+                }.awaitAll().firstOrNull { it != null }
+            }
+            if (found != null || System.currentTimeMillis() > deadline) return found
+            delay(2_000)
         }
     }
 
@@ -329,6 +376,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Diag.error("GetApList failed", e)
             _message.value = "The plug could not list networks: ${e.message}"
         } finally {
             _setup.update { it.copy(loadingNetworks = false) }
@@ -355,6 +403,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             log(if (p.attempt == 1) "Sending ${ap.ssid} to the plug" else "Trying again (attempt ${p.attempt})")
                         }
                         is SetupProgress.Status -> if (p.status != lastStatus) {
+                            Diag.log("Network status ${p.status} after ${p.elapsedMs} ms (attempt ${p.attempt})")
                             lastStatus = p.status
                             log(statusText(p.status))
                         }
@@ -371,6 +420,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Diag.error("Setup on ${ap.ssid} failed", e)
                 _setup.update {
                     it.copy(outcome = SetupOutcome.Failed(e.message ?: e.toString(), badPassword = e is ShortPassword))
                 }

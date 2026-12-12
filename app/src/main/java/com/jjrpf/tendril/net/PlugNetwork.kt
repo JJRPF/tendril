@@ -91,16 +91,60 @@ class PlugNetworks(private val context: Context) {
             appContext.registerReceiver(receiver, filter)
         }
         try {
-            if (wifi.startScan()) withTimeoutOrNull(timeoutMs) { done.await() }
+            val started = wifi.startScan()
+            Diag.log("Wi-Fi scan: startScan returned $started${if (started) "" else " (throttled by Android: using its last results)"}")
+            if (started) {
+                val got = withTimeoutOrNull(timeoutMs) { done.await() }
+                if (got == null) Diag.log("Wi-Fi scan: no results broadcast within ${timeoutMs / 1000} s")
+            }
         } finally {
             appContext.unregisterReceiver(receiver)
         }
-        return wifi.scanResults
-            .map { PlugAp(it.SSID.orEmpty().removeSurrounding("\""), it.level) }
-            .filter { isPlugSsid(it.ssid) }
+        val results = wifi.scanResults
+        val all = results.map { PlugAp(it.SSID.orEmpty().removeSurrounding("\""), it.level) }
+        val plugs = all.filter { isPlugSsid(it.ssid) }
+        Diag.log(
+            "Wi-Fi scan: ${all.size} networks, ${plugs.size} look like plugs" +
+                (if (plugs.isNotEmpty()) ": " + plugs.joinToString { it.ssid } else "") +
+                (if (all.isEmpty()) ". Android returned nothing: on some phones scan results need Location turned on." else ""),
+        )
+        val current = currentWifiSsid()?.takeIf { isPlugSsid(it) }?.let { PlugAp(it, 0) }
+        return (plugs + listOfNotNull(current))
             .groupBy { it.ssid }
             .map { (_, same) -> same.maxBy { it.level } }
             .sortedByDescending { it.level }
+    }
+
+    /** The SSID of the Wi-Fi network the phone is on, when Android tells us. */
+    @Suppress("DEPRECATION")
+    fun currentWifiSsid(): String? =
+        wifi.connectionInfo?.ssid?.removeSurrounding("\"")?.takeUnless { it == "<unknown ssid>" || it.isEmpty() }
+
+    /**
+     * Wi-Fi networks the phone is already on that have a 10.22.22.x address: a plug's setup
+     * network, joined from Android's settings. Talking to the plug then needs no new request.
+     */
+    @Suppress("DEPRECATION")
+    fun plugNetworksJoined(): List<Network> = connectivity.allNetworks.filter { n ->
+        val caps = connectivity.getNetworkCapabilities(n) ?: return@filter false
+        val link = connectivity.getLinkProperties(n) ?: return@filter false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            link.linkAddresses.any { it.address.hostAddress?.startsWith("10.22.22.") == true }
+    }
+
+    /** Uses a plug network the phone is already on (see [plugNetworksJoined]); release() is a no-op. */
+    fun adopt(network: Network): JoinedPlugNetwork {
+        val callback = object : ConnectivityManager.NetworkCallback() {}
+        return JoinedPlugNetwork(network, currentWifiSsid(), connectivity, callback)
+    }
+
+    fun describe(network: Network): String {
+        val caps = connectivity.getNetworkCapabilities(network)
+        val link = connectivity.getLinkProperties(network)
+        return "network $network: addresses ${link?.linkAddresses?.joinToString { it.toString() } ?: "?"}, " +
+            "routes ${link?.routes?.size ?: 0}, internet=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)}, " +
+            "validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)}, " +
+            "vpn active=${connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) }}"
     }
 
     /**
@@ -123,6 +167,7 @@ class PlugNetworks(private val context: Context) {
                     private var joined: JoinedPlugNetwork? = null
 
                     override fun onAvailable(network: Network) {
+                        Diag.log("Android joined a network for us: $network")
                         if (joined != null || !cont.isActive) return
                         val info = connectivity.getNetworkCapabilities(network)?.transportInfo as? android.net.wifi.WifiInfo
                         @Suppress("DEPRECATION")
@@ -132,6 +177,7 @@ class PlugNetworks(private val context: Context) {
                     }
 
                     override fun onUnavailable() {
+                        Diag.log("Android could not join the plug's network (declined, or not found)")
                         if (cont.isActive) cont.resume(null)
                     }
                 }
@@ -141,6 +187,7 @@ class PlugNetworks(private val context: Context) {
                     } catch (_: IllegalArgumentException) {
                     }
                 }
+                Diag.log("Asking Android to join ${ssid ?: "any Wemo.* network"}")
                 connectivity.requestNetwork(request, callback)
             }
         }
