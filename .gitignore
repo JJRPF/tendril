@@ -1,0 +1,12 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+# Release signing: the keystore lives outside the repo, its passwords here.
+keystore.properties
+*.jks
+*.keystore
+.idea/
+*.iml
+.DS_Store
+captures/
